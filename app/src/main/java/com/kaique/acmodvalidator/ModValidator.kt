@@ -167,7 +167,7 @@ object ModValidator {
 
         when (kind) {
             "car" -> validateCar(displayName, prefix, relEntries, textFiles, acdBytes, acdPath, errors, warnings, info)
-            "track" -> validateTrack(relEntries, errors, warnings, info)
+            "track" -> validateTrack(prefix, relEntries, errors, warnings, info)
             else -> warnings.add("Não foi possível identificar se é carro ou pista (estrutura fora do padrão AC).")
         }
 
@@ -224,6 +224,8 @@ object ModValidator {
         info: MutableList<String>
     ) {
         val lowerMap = relEntries.keys.associateBy { it.lowercase() }
+        val carFolder = inferCarFolderName(prefix, acdPath, archiveName)
+        info.add("Nome da pasta detectado: $carFolder")
 
         val rootKn5 = relEntries.keys.filter { it.lowercase().endsWith(".kn5") && !it.contains('/') }
         if (rootKn5.isEmpty()) {
@@ -235,6 +237,21 @@ object ModValidator {
             }
         } else {
             info.add("Modelo .kn5 principal: ${rootKn5.joinToString()}")
+        }
+
+        // Check sfx/*.bank matches car folder name (prevents resetMultVolume crash)
+        val banks = relEntries.keys.filter {
+            val l = it.lowercase()
+            l.startsWith("sfx/") && l.endsWith(".bank")
+        }
+        if (banks.isEmpty()) {
+            warnings.add("Sem arquivo de som (.bank) em sfx/.")
+        } else {
+            val bankNames = banks.map { it.substringAfterLast('/').removeSuffix(".bank").removeSuffix(".BANK") }
+            info.add("Som FMOD (.bank): ${bankNames.joinToString()}")
+            if (bankNames.none { it.equals(carFolder, ignoreCase = true) }) {
+                warnings.add("Nome da pasta ('$carFolder') difere do .bank (${bankNames.joinToString()}) — use o nome do .bank na pasta content/cars/ para evitar crash de áudio.")
+            }
         }
 
         val skins = relEntries.keys
@@ -252,7 +269,6 @@ object ModValidator {
 
         val iniMap = LinkedHashMap<String, String>()
         if (acdBytes != null) {
-            val carFolder = inferCarFolderName(prefix, acdPath, archiveName)
             info.add("data.acd encontrado (${acdBytes.size / 1024} KB). Tentando descompactar como '$carFolder'...")
             try {
                 val unpacked = AcdUnpacker.unpack(acdBytes, carFolder)
@@ -260,7 +276,7 @@ object ModValidator {
                     iniMap.putAll(unpacked)
                     info.add("data.acd descompactado em memória (${unpacked.size} arquivos texto lidos).")
                 } else {
-                    warnings.add("data.acd lido, mas car.ini não foi validado (nome da pasta '$carFolder' pode divergir da chave).")
+                    warnings.add("data.acd lido, mas car.ini não abriu com a chave '$carFolder' (verifique o nome real da pasta do carro).")
                 }
             } catch (e: Exception) {
                 warnings.add("Não foi possível inspecionar data.acd: ${e.message}")
@@ -306,36 +322,61 @@ object ModValidator {
     }
 
     private fun validateTrack(
+        prefix: String,
         relEntries: Map<String, Long>,
         errors: MutableList<String>,
         warnings: MutableList<String>,
         info: MutableList<String>
     ) {
         val lowerMap = relEntries.keys.associateBy { it.lowercase() }
+        val trackFolder = prefix.trimEnd('/').substringAfterLast('/')
+        if (trackFolder.isNotEmpty()) info.add("Pasta da pista: $trackFolder")
 
-        if ("data/surfaces.ini" !in lowerMap) {
-            errors.add("Falta data/surfaces.ini (causa erro SURFACE NOT FOUND).")
-        } else {
-            info.add("data/surfaces.ini encontrado.")
+        // Detect layouts from models_<layout>.ini
+        val layoutNames = relEntries.keys
+            .filter { !it.contains('/') && it.lowercase().startsWith("models_") && it.lowercase().endsWith(".ini") }
+            .map { it.removePrefix("models_").removePrefix("MODELS_").removeSuffix(".ini").removeSuffix(".INI") }
+            .sorted()
+
+        if (layoutNames.isNotEmpty()) {
+            info.add("Layouts detectados (CONFIG_TRACK=): ${layoutNames.joinToString(", ")}")
         }
 
+        val hasRootModels = "models.ini" in lowerMap
+        if (!hasRootModels && layoutNames.isEmpty()) {
+            warnings.add("Sem models.ini na raiz (ok se houver apenas 1 .kn5 com o nome da pasta).")
+        } else if (hasRootModels) {
+            info.add("models.ini encontrado na raiz.")
+        }
+
+        // Check surfaces.ini (root or inside layout folders)
+        val hasRootSurfaces = "data/surfaces.ini" in lowerMap
+        val layoutSurfaces = layoutNames.filter { "${it.lowercase()}/data/surfaces.ini" in lowerMap }
+        if (!hasRootSurfaces && layoutSurfaces.isEmpty()) {
+            errors.add("Falta data/surfaces.ini (causa erro SURFACE NOT FOUND).")
+        } else {
+            info.add("data/surfaces.ini ok.")
+        }
+
+        // Check fast_lane.ai (root or inside layout folders)
         val fastLaneKey = "ai/fast_lane.ai"
-        if (fastLaneKey !in lowerMap) {
+        val layoutFastLanes = layoutNames.filter { "${it.lowercase()}/ai/fast_lane.ai" in lowerMap }
+        if (fastLaneKey !in lowerMap && layoutFastLanes.isEmpty()) {
             warnings.add("Falta ai/fast_lane.ai (comprimento da pista pode aparecer como 0).")
-        } else if ((relEntries[lowerMap[fastLaneKey]] ?: 0L) == 0L) {
+        } else if (fastLaneKey in lowerMap && (relEntries[lowerMap[fastLaneKey]] ?: 0L) == 0L) {
             errors.add("ai/fast_lane.ai está com 0 bytes (vazio).")
         } else {
             info.add("ai/fast_lane.ai ok.")
         }
 
-        if ("ai/pit_lane.ai" !in lowerMap) {
+        val hasPitLane = "ai/pit_lane.ai" in lowerMap || layoutNames.any { "${it.lowercase()}/ai/pit_lane.ai" in lowerMap }
+        if (!hasPitLane) {
             warnings.add("Sem ai/pit_lane.ai (normal em pistas pequenas/drift).")
         }
-        if ("models.ini" !in lowerMap) {
-            warnings.add("Sem models.ini na raiz.")
-        }
-        if ("ui/ui_track.json" !in lowerMap) {
-            warnings.add("Falta ui/ui_track.json.")
+
+        val hasUiTrack = "ui/ui_track.json" in lowerMap || layoutNames.any { "ui/${it.lowercase()}/ui_track.json" in lowerMap }
+        if (!hasUiTrack) {
+            warnings.add("Sem ui/ui_track.json (não impede de rodar via race.ini).")
         }
     }
 
@@ -402,10 +443,10 @@ object ModValidator {
         val markers = setOf("car.ini", "data.acd", "surfaces.ini", "models.ini", "ui_car.json", "ui_track.json")
         for (p in paths) {
             val parts = p.split('/')
-            if (parts.size >= 2 && parts.last().lowercase() in markers) {
+            if (parts.size >= 2 && (parts.last().lowercase() in markers || (parts.last().lowercase().startsWith("models_") && parts.last().lowercase().endsWith(".ini")))) {
                 val idx = parts.indexOfFirst {
                     val l = it.lowercase()
-                    l == "data" || l == "ui" || l == "data.acd" || l == "models.ini"
+                    l == "data" || l == "ui" || l == "data.acd" || l == "models.ini" || (l.startsWith("models_") && l.endsWith(".ini"))
                 }
                 if (idx > 0) return parts.take(idx).joinToString("/") + "/"
             }
@@ -417,7 +458,7 @@ object ModValidator {
         val carSignals = listOf("data/car.ini", "data.acd", "ui/ui_car.json", "data/driver3d.ini")
         val trackSignals = listOf("data/surfaces.ini", "models.ini", "ui/ui_track.json", "ai/fast_lane.ai")
         val carScore = lowerPaths.count { p -> carSignals.any { p.endsWith(it) } }
-        val trackScore = lowerPaths.count { p -> trackSignals.any { p.endsWith(it) } }
+        val trackScore = lowerPaths.count { p -> trackSignals.any { p.endsWith(it) } || p.contains("models_") && p.endsWith(".ini") }
         return when {
             carScore > trackScore -> "car"
             trackScore > carScore -> "track"

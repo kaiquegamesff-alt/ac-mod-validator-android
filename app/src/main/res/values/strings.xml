@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AC Mod Validator</string>
-    <string name="subtitle">Validador offline de mods do Assetto Corsa (.zip, .7z, .rar)</string>
-    <string name="pick_archive">Selecionar mod (.zip / .7z / .rar)</string>
-    <string name="copy_report">Copiar relatório</string>
+    <string name="subtitle">Fase 1 • Validador, Log Analyzer e Gerador de race.ini</string>
+    <string name="pick_archive">Validar mod</string>
+    <string name="pick_log">Analisar log.txt</string>
+    <string name="gen_race_ini">Gerar race.ini</string>
+    <string name="copy_report">Copiar</string>
     <string name="scanning">Analisando arquivo…</string>
-    <string name="empty_hint">Escolha um arquivo .zip, .7z ou .rar de carro ou pista para verificar integridade, data.acd, VERSION=extended-2, driver3d.ini, surfaces.ini e fast_lane.ai.</string>
+    <string name="empty_hint">Escolha um mod (.zip / .7z / .rar), analise o log.txt do último crash ou gere um race.ini limpo.</string>
 </resources>
