@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AC Mod Validator</string>
+    <string name="subtitle">Validador offline de mods do Assetto Corsa (.zip)</string>
+    <string name="pick_zip">Selecionar mod (.zip)</string>
+    <string name="scanning">Analisando arquivo…</string>
+    <string name="empty_hint">Escolha um arquivo .zip de carro ou pista para verificar integridade, data.acd, VERSION=extended-2, driver3d.ini, surfaces.ini e fast_lane.ai.</string>
+</resources>
