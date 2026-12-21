@@ -1,0 +1,111 @@
+package com.kaique.acmodvalidator
+
+object ControlsIniPresets {
+    fun keyboardArrows(): String = buildKeyboard(
+        gas = "0x26",
+        brake = "0x28",
+        left = "0x25",
+        right = "0x27"
+    )
+
+    fun keyboardWasd(): String = buildKeyboard(
+        gas = "0x57",
+        brake = "0x53",
+        left = "0x41",
+        right = "0x44"
+    )
+
+    fun x360Clean(): String = """
+[HEADER]
+INPUT_METHOD=X360
+
+[ADVANCED]
+COMBINE_WITH_KEYBOARD_CONTROL=1
+
+[X360]
+STEER_THUMB=LEFT
+STEER_GAMMA=2.8
+STEER_FILTER=0.6
+SPEED_SENSITIVITY=0.5
+STEER_DEADZONE=0.05
+STEER_SPEED=0.25
+RUMBLE_INTENSITY=0.8
+
+[KEYBOARD]
+MINIMUM_STEERING=0
+STEERING_SPEED=1.75
+STEERING_OPPOSITE_DIRECTION_SPEED=2.5
+STEER_GAIN=0.18
+STEER_RESET_SPEED=1.8
+LOOKAHEAD_POINTS=6
+GAS=0x26
+BRAKE=0x28
+RIGHT=0x27
+LEFT=0x25
+MOUSE_STEER=0
+MOUSE_ACCELERATOR_BRAKE=0
+MOUSE_SPEED=0.1
+
+[GEARUP]
+JOY=-1
+BUTTON=-1
+KEY=0x20
+XBOXBUTTON=A
+
+[GEARDN]
+JOY=-1
+BUTTON=-1
+KEY=0xA2
+XBOXBUTTON=X
+
+[HANDBRAKE]
+JOY=-1
+BUTTON=-1
+AXLE=-1
+KEY=0x58
+XBOXBUTTON=B
+MAX=1
+MIN=-1
+""".trimStart()
+
+    private fun buildKeyboard(gas: String, brake: String, left: String, right: String): String = """
+[HEADER]
+INPUT_METHOD=KEYBOARD
+
+[ADVANCED]
+COMBINE_WITH_KEYBOARD_CONTROL=0
+
+[KEYBOARD]
+MINIMUM_STEERING=0
+STEERING_SPEED=1.75
+STEERING_OPPOSITE_DIRECTION_SPEED=2.5
+STEER_GAIN=0.18
+STEER_RESET_SPEED=1.8
+LOOKAHEAD_POINTS=6
+GAS=$gas
+BRAKE=$brake
+RIGHT=$right
+LEFT=$left
+MOUSE_STEER=0
+MOUSE_ACCELERATOR_BRAKE=0
+MOUSE_SPEED=0.1
+
+[GEARUP]
+JOY=-1
+BUTTON=-1
+KEY=0x20
+
+[GEARDN]
+JOY=-1
+BUTTON=-1
+KEY=0xA2
+
+[HANDBRAKE]
+JOY=-1
+BUTTON=-1
+AXLE=-1
+KEY=0x58
+MAX=1
+MIN=-1
+""".trimStart()
+}

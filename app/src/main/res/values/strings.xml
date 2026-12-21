@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AC Mod Validator</string>
-    <string name="subtitle">Fase 1 • Validador, Log Analyzer, Content e race.ini</string>
+    <string name="subtitle">Fase 1 completa • Validador, Logs, Content e Configs</string>
     <string name="pick_archive">Validar mod</string>
     <string name="pick_log">Analisar log.txt</string>
     <string name="pick_content">Pasta AC / content</string>
     <string name="gen_race_ini">Gerar race.ini</string>
-    <string name="video_preset">video.ini SD845</string>
+    <string name="auto_fix_acd">Auto-Fix data.acd</string>
+    <string name="configs_preset">video / controls</string>
     <string name="copy_report">Copiar</string>
-    <string name="scanning">Analisando…</string>
-    <string name="empty_hint">Escolha um mod (.zip / .7z / .rar), analise o log.txt, vincule a pasta content/ do jogo ou gere race.ini / video.ini.</string>
+    <string name="scanning">Processando…</string>
+    <string name="empty_hint">Valide mods (.zip / .7z / .rar), analise log.txt, corrija data.acd (VERSION=2 + flames.bak) ou gere race.ini / video.ini / controls.ini.</string>
 </resources>

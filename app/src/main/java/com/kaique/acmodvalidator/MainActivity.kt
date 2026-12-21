@@ -31,7 +31,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var lastFullReport: String = ""
-    private var pendingSaveContent: String? = null
+    private var pendingSaveBytes: ByteArray? = null
     private var contentIndex: ContentIndex? = null
 
     private val prefs by lazy { getSharedPreferences("ac_prefs", Context.MODE_PRIVATE) }
@@ -46,6 +46,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) analyzeLog(uri)
+    }
+
+    private val pickAcdLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) promptAutoFixAcd(uri)
     }
 
     private val pickContentTreeLauncher = registerForActivityResult(
@@ -64,14 +70,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val saveFileLauncher = registerForActivityResult(
+    private val saveTextLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri: Uri? ->
-        val content = pendingSaveContent
-        if (uri != null && content != null) {
+        savePendingBytes(uri, "Arquivo salvo!")
+    }
+
+    private val saveZipLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        savePendingBytes(uri, "ZIP corrigido salvo!")
+    }
+
+    private fun savePendingBytes(uri: Uri?, okMsg: String) {
+        val bytes = pendingSaveBytes
+        if (uri != null && bytes != null) {
             try {
-                contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
-                Toast.makeText(this, "Arquivo salvo!", Toast.LENGTH_SHORT).show()
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                Toast.makeText(this, okMsg, Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(this, "Erro ao salvar: ${e.message}", Toast.LENGTH_LONG).show()
             }
@@ -113,15 +129,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnVideoPreset.setOnClickListener {
-            showVideoPresetDialog()
+        binding.btnAutoFixAcd.setOnClickListener {
+            pickAcdLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+        }
+
+        binding.btnConfigsPreset.setOnClickListener {
+            showConfigsPresetDialog()
         }
 
         binding.btnCopyReport.setOnClickListener {
             if (lastFullReport.isNotBlank()) {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("AC Mod Validator", lastFullReport))
-                Toast.makeText(this, "Copiado para a área de transferência!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Copiado!", Toast.LENGTH_SHORT).show()
             }
         }
 
@@ -139,7 +159,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnPickLog.isEnabled = !busy
         binding.btnPickContent.isEnabled = !busy
         binding.btnGenRaceIni.isEnabled = !busy
-        binding.btnVideoPreset.isEnabled = !busy
+        binding.btnAutoFixAcd.isEnabled = !busy
+        binding.btnConfigsPreset.isEnabled = !busy
         binding.progressBar.visibility = if (busy) View.VISIBLE else View.GONE
         if (busy) {
             binding.btnCopyReport.isEnabled = false
@@ -172,6 +193,92 @@ class MainActivity : AppCompatActivity() {
             }
             renderResult(result)
             setBusy(false)
+        }
+    }
+
+    private fun promptAutoFixAcd(uri: Uri) {
+        val pad = (18 * resources.displayMetrics.density).toInt()
+        val etFolder = EditText(this).apply {
+            hint = "Ex: bmw_540_drift"
+            isSingleLine = true
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(TextView(this@MainActivity).apply {
+                text = "Digite o nome EXATO da pasta do carro (usado para a chave do data.acd):"
+                textSize = 12.5f
+            })
+            addView(etFolder)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Auto-Fix data.acd")
+            .setView(box)
+            .setPositiveButton("Corrigir e salvar .zip") { _, _ ->
+                val folder = etFolder.text.toString().trim()
+                if (folder.isEmpty()) {
+                    Toast.makeText(this, "Informe o nome da pasta do carro.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                runAutoFixAcd(uri, folder)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun runAutoFixAcd(uri: Uri, carFolder: String) {
+        setBusy(true, "Descompactando data.acd e aplicando correções…")
+        scope.launch {
+            try {
+                val output = withContext(Dispatchers.IO) {
+                    val acdBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: throw IllegalStateException("Não foi possível ler data.acd.")
+                    AcdAutoFixer.buildFixedDataZip(acdBytes, carFolder)
+                }
+                val info = mutableListOf(
+                    "Arquivos extraídos para data/: ${output.fileCount}",
+                    "Instalação: renomeie data.acd para data.acd.bak e extraia a pasta data/ deste .zip."
+                )
+                if (output.changes.isEmpty()) {
+                    info.add("Nenhuma alteração extra necessária (car.ini já compatível e sem flames.ini).")
+                } else {
+                    info.add("")
+                    info.add("Correções aplicadas:")
+                    output.changes.forEach { info.add("• $it") }
+                }
+                renderResult(
+                    ValidationResult(
+                        fileName = "${carFolder}_data_fixed.zip",
+                        modKind = "Auto-Fix ACD",
+                        status = ValidationStatus.OK,
+                        totalEntries = output.fileCount,
+                        totalBytes = output.zipBytes.size.toLong(),
+                        packedDataAcd = false,
+                        errors = emptyList(),
+                        warnings = emptyList(),
+                        info = info
+                    )
+                )
+                pendingSaveBytes = output.zipBytes
+                setBusy(false)
+                saveZipLauncher.launch("${carFolder}_data_fixed.zip")
+            } catch (e: Exception) {
+                renderResult(
+                    ValidationResult(
+                        fileName = "data.acd",
+                        modKind = "Auto-Fix ACD",
+                        status = ValidationStatus.ERROR,
+                        totalEntries = 0,
+                        totalBytes = 0L,
+                        packedDataAcd = true,
+                        errors = listOf(e.message ?: e.javaClass.simpleName),
+                        warnings = emptyList(),
+                        info = emptyList()
+                    )
+                )
+                setBusy(false)
+            }
         }
     }
 
@@ -297,8 +404,8 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Gerar e salvar") { _, _ ->
                 val ini = buildSelected()
                 showGeneratedIni(ini, "RACE.INI PRONTO", "${spCar.selectedItem} • ${spTrack.selectedItem}")
-                pendingSaveContent = ini
-                saveFileLauncher.launch("race.ini")
+                pendingSaveBytes = ini.toByteArray(Charsets.UTF_8)
+                saveTextLauncher.launch("race.ini")
             }
             .setNeutralButton("Só mostrar") { _, _ ->
                 val ini = buildSelected()
@@ -339,8 +446,8 @@ class MainActivity : AppCompatActivity() {
                     etSpawn.text.toString()
                 )
                 showGeneratedIni(ini, "RACE.INI PRONTO", "${etCar.text} • ${etTrack.text} (${etConfig.text})")
-                pendingSaveContent = ini
-                saveFileLauncher.launch("race.ini")
+                pendingSaveBytes = ini.toByteArray(Charsets.UTF_8)
+                saveTextLauncher.launch("race.ini")
             }
             .setNeutralButton("Só mostrar") { _, _ ->
                 val ini = RaceIniGenerator.build(
@@ -356,23 +463,29 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showVideoPresetDialog() {
+    private fun showConfigsPresetDialog() {
         val options = arrayOf(
-            "SD845 Leve — 854×480 (máximo FPS)",
-            "SD845 Equilibrado — 960×540",
-            "SD845 Alto — 1280×720 (mais pesado)"
+            "video.ini — SD845 Leve (854×480)",
+            "video.ini — SD845 Equilibrado (960×540)",
+            "video.ini — SD845 Alto (1280×720)",
+            "controls.ini — Teclado Setas (limpo)",
+            "controls.ini — Teclado WASD (limpo)",
+            "controls.ini — Xbox 360 Stick (limpo)"
         )
         AlertDialog.Builder(this)
-            .setTitle("Preset de video.ini")
+            .setTitle("Presets video.ini / controls.ini")
             .setItems(options) { _, which ->
-                val ini = when (which) {
-                    0 -> VideoIniPresets.build(854, 480, shadows = 512, worldDetail = 1)
-                    1 -> VideoIniPresets.build(960, 540, shadows = 512, worldDetail = 1)
-                    else -> VideoIniPresets.build(1280, 720, shadows = 1024, worldDetail = 2)
+                val (fileName, badge, ini) = when (which) {
+                    0 -> Triple("video.ini", "VIDEO.INI PRONTO", VideoIniPresets.build(854, 480, 512, 1))
+                    1 -> Triple("video.ini", "VIDEO.INI PRONTO", VideoIniPresets.build(960, 540, 512, 1))
+                    2 -> Triple("video.ini", "VIDEO.INI PRONTO", VideoIniPresets.build(1280, 720, 1024, 2))
+                    3 -> Triple("controls.ini", "CONTROLS.INI PRONTO", ControlsIniPresets.keyboardArrows())
+                    4 -> Triple("controls.ini", "CONTROLS.INI PRONTO", ControlsIniPresets.keyboardWasd())
+                    else -> Triple("controls.ini", "CONTROLS.INI PRONTO", ControlsIniPresets.x360Clean())
                 }
-                showGeneratedIni(ini, "VIDEO.INI PRONTO", options[which])
-                pendingSaveContent = ini
-                saveFileLauncher.launch("video.ini")
+                showGeneratedIni(ini, badge, options[which])
+                pendingSaveBytes = ini.toByteArray(Charsets.UTF_8)
+                saveTextLauncher.launch(fileName)
             }
             .setNegativeButton("Cancelar", null)
             .show()

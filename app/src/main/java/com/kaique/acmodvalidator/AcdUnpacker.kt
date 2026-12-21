@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object AcdUnpacker {
-    private const val MAX_FILE_BYTES = 256 * 1024
+    private const val MAX_FILE_BYTES = 512 * 1024
 
     fun generateKey(folderName: String): ByteArray {
         val name = folderName.lowercase()
@@ -60,7 +60,14 @@ object AcdUnpacker {
         return listOf(o1, o2, o3, o4, o5, o6, o7, o8).joinToString("-").toByteArray(Charsets.US_ASCII)
     }
 
-    fun unpack(data: ByteArray, folderName: String): Map<String, String> {
+    fun unpack(data: ByteArray, folderName: String): Map<String, String> =
+        unpackAllRaw(data, folderName)
+            .filterKeys {
+                it.endsWith(".ini", true) || it.endsWith(".lut", true) || it.endsWith(".rto", true)
+            }
+            .mapValues { String(it.value, Charsets.UTF_8) }
+
+    fun unpackAllRaw(data: ByteArray, folderName: String): Map<String, ByteArray> {
         val key = generateKey(folderName)
         if (key.isEmpty() || data.size < 8) {
             throw IllegalArgumentException("data.acd inválido ou muito pequeno.")
@@ -75,9 +82,9 @@ object AcdUnpacker {
             buf.position(0)
         }
 
-        val out = LinkedHashMap<String, String>()
+        val out = LinkedHashMap<String, ByteArray>()
         var fileCount = 0
-        while (buf.remaining() >= 4 && fileCount < 256) {
+        while (buf.remaining() >= 4 && fileCount < 512) {
             val nameLen = buf.int
             if (nameLen <= 0 || nameLen > 260 || buf.remaining() < nameLen + 4) break
 
@@ -90,18 +97,14 @@ object AcdUnpacker {
                 throw IllegalArgumentException("Entrada corrompida dentro de data.acd: $fileName")
             }
 
-            val isText = fileName.endsWith(".ini", ignoreCase = true) ||
-                fileName.endsWith(".lut", ignoreCase = true) ||
-                fileName.endsWith(".rto", ignoreCase = true)
-
-            if (isText && contentLen <= MAX_FILE_BYTES) {
+            if (contentLen <= MAX_FILE_BYTES) {
                 val decoded = ByteArray(contentLen)
                 for (i in 0 until contentLen) {
                     val encByte = buf.int and 0xFF
                     val kByte = key[i % key.size].toInt() and 0xFF
                     decoded[i] = ((encByte - kByte) and 0xFF).toByte()
                 }
-                out[fileName.lowercase()] = String(decoded, Charsets.UTF_8)
+                out[fileName] = decoded
             } else {
                 buf.position(buf.position() + contentLen * 4)
             }
