@@ -3,7 +3,11 @@ package com.kaique.acmodvalidator
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.github.junrar.Archive
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 enum class ValidationStatus { OK, WARN, ERROR }
@@ -24,8 +28,9 @@ object ModValidator {
     private const val MAX_TEXT_BYTES = 256 * 1024
     private const val MAX_ACD_BYTES = 4 * 1024 * 1024
 
-    fun validateZip(context: Context, uri: Uri): ValidationResult {
+    fun validateArchive(context: Context, uri: Uri): ValidationResult {
         val displayName = queryDisplayName(context, uri) ?: "mod.zip"
+        val lowerName = displayName.lowercase()
         val entries = LinkedHashMap<String, Long>()
         val textFiles = LinkedHashMap<String, String>()
         var acdBytes: ByteArray? = null
@@ -35,62 +40,119 @@ object ModValidator {
         val warnings = mutableListOf<String>()
         val info = mutableListOf<String>()
 
+        fun handleEntry(rawName: String, declaredSize: Long, reader: () -> InputStream?) {
+            val norm = rawName.replace('\\', '/').trimStart('/')
+            val lower = norm.lowercase()
+
+            if (lower.endsWith("data.acd") && acdBytes == null) {
+                val input = reader()
+                val bytes = if (input != null) readCapped(input, MAX_ACD_BYTES) else null
+                if (bytes != null) {
+                    acdBytes = bytes
+                    acdPath = norm
+                    entries[norm] = bytes.size.toLong()
+                    totalSize += bytes.size
+                } else {
+                    warnings.add("data.acd maior que 4 MB — leitura interna ignorada.")
+                    entries[norm] = if (declaredSize >= 0) declaredSize else 0L
+                }
+            } else if (isInterestingText(lower)) {
+                val input = reader()
+                val bytes = if (input != null) readCapped(input, MAX_TEXT_BYTES) else null
+                if (bytes != null) {
+                    textFiles[lower] = String(bytes, Charsets.UTF_8)
+                    entries[norm] = bytes.size.toLong()
+                    totalSize += bytes.size
+                } else {
+                    warnings.add("Arquivo texto muito grande (>256 KB): $norm")
+                    entries[norm] = if (declaredSize >= 0) declaredSize else 0L
+                }
+            } else {
+                val sz = if (declaredSize >= 0) declaredSize else {
+                    val input = reader()
+                    if (input != null) skipCount(input) else 0L
+                }
+                entries[norm] = sz
+                totalSize += sz
+            }
+        }
+
         try {
-            val stream = context.contentResolver.openInputStream(uri)
-                ?: return fail(displayName, "Não foi possível abrir o arquivo selecionado.")
-
-            stream.use { raw ->
-                ZipInputStream(raw.buffered()).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory) {
-                            val norm = entry.name.replace('\\', '/').trimStart('/')
-                            val lower = norm.lowercase()
-                            val declaredSize = entry.size
-
-                            if (lower.endsWith("data.acd") && acdBytes == null) {
-                                val bytes = readCapped(zis, MAX_ACD_BYTES)
-                                if (bytes != null) {
-                                    acdBytes = bytes
-                                    acdPath = norm
-                                    entries[norm] = bytes.size.toLong()
-                                    totalSize += bytes.size
-                                } else {
-                                    warnings.add("data.acd maior que 4 MB — leitura interna ignorada.")
-                                    entries[norm] = if (declaredSize >= 0) declaredSize else 0L
+            when {
+                lowerName.endsWith(".7z") -> {
+                    val tmp = copyToTemp(context, uri, "scan_", ".7z")
+                    try {
+                        SevenZFile.Builder().setFile(tmp).get().use { sz ->
+                            var entry = sz.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    handleEntry(entry.name, entry.size) { sz.getInputStream(entry) }
                                 }
-                            } else if (isInterestingText(lower)) {
-                                val bytes = readCapped(zis, MAX_TEXT_BYTES)
-                                if (bytes != null) {
-                                    textFiles[lower] = String(bytes, Charsets.UTF_8)
-                                    entries[norm] = bytes.size.toLong()
-                                    totalSize += bytes.size
-                                } else {
-                                    warnings.add("Arquivo texto muito grande (>256 KB): $norm")
-                                    entries[norm] = if (declaredSize >= 0) declaredSize else 0L
-                                }
-                            } else {
-                                val sz = if (declaredSize >= 0) declaredSize else skipCount(zis)
-                                entries[norm] = sz
-                                totalSize += sz
+                                entry = sz.nextEntry
                             }
                         }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+
+                lowerName.endsWith(".rar") -> {
+                    val tmp = copyToTemp(context, uri, "scan_", ".rar")
+                    try {
+                        if (isRar5(tmp)) {
+                            return fail(
+                                displayName,
+                                "Arquivo no formato RAR5 detectado. Esta versão suporta .zip, .7z e .rar (RAR4). Converta para .zip ou .7z no ZArchiver para validar."
+                            )
+                        }
+                        Archive(tmp).use { rar ->
+                            var header = rar.nextFileHeader()
+                            while (header != null) {
+                                if (!header.isDirectory) {
+                                    val name = header.fileNameW.ifBlank { header.fileNameString }
+                                    val sz = header.fullUnpackSize
+                                    handleEntry(name, sz) {
+                                        val baos = ByteArrayOutputStream()
+                                        rar.extractFile(header, baos)
+                                        baos.toByteArray().inputStream()
+                                    }
+                                }
+                                header = rar.nextFileHeader()
+                            }
+                        }
+                    } finally {
+                        tmp.delete()
+                    }
+                }
+
+                else -> {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: return fail(displayName, "Não foi possível abrir o arquivo selecionado.")
+                    stream.use { raw ->
+                        ZipInputStream(raw.buffered()).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    handleEntry(entry.name, entry.size) { zis }
+                                }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
+                            }
+                        }
                     }
                 }
             }
         } catch (e: Exception) {
             return fail(
                 displayName,
-                "ZIP corrompido ou ilegível: ${e.message ?: e.javaClass.simpleName}",
+                "Arquivo corrompido ou ilegível: ${e.message ?: e.javaClass.simpleName}",
                 entries.size,
                 totalSize
             )
         }
 
         if (entries.isEmpty()) {
-            return fail(displayName, "O arquivo .zip está vazio.")
+            return fail(displayName, "O arquivo está vazio.")
         }
 
         val prefix = findRootPrefix(entries.keys)
@@ -132,8 +194,26 @@ object ModValidator {
         )
     }
 
+    private fun copyToTemp(context: Context, uri: Uri, prefix: String, suffix: String): File {
+        val tmp = File.createTempFile(prefix, suffix, context.cacheDir)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            tmp.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+        } ?: throw IllegalStateException("Não foi possível ler o arquivo selecionado.")
+        return tmp
+    }
+
+    private fun isRar5(file: File): Boolean {
+        val magic = ByteArray(8)
+        val read = file.inputStream().use { it.read(magic) }
+        return read == 8 &&
+            magic[0] == 0x52.toByte() && magic[1] == 0x61.toByte() &&
+            magic[2] == 0x72.toByte() && magic[3] == 0x21.toByte() &&
+            magic[4] == 0x1A.toByte() && magic[5] == 0x07.toByte() &&
+            magic[6] == 0x01.toByte() && magic[7] == 0x00.toByte()
+    }
+
     private fun validateCar(
-        zipName: String,
+        archiveName: String,
         prefix: String,
         relEntries: Map<String, Long>,
         textFiles: Map<String, String>,
@@ -172,7 +252,7 @@ object ModValidator {
 
         val iniMap = LinkedHashMap<String, String>()
         if (acdBytes != null) {
-            val carFolder = inferCarFolderName(prefix, acdPath, zipName)
+            val carFolder = inferCarFolderName(prefix, acdPath, archiveName)
             info.add("data.acd encontrado (${acdBytes.size / 1024} KB). Tentando descompactar como '$carFolder'...")
             try {
                 val unpacked = AcdUnpacker.unpack(acdBytes, carFolder)
@@ -307,7 +387,7 @@ object ModValidator {
         return null
     }
 
-    private fun inferCarFolderName(prefix: String, acdPath: String?, zipName: String): String {
+    private fun inferCarFolderName(prefix: String, acdPath: String?, archiveName: String): String {
         val p = prefix.trimEnd('/').substringAfterLast('/')
         if (p.isNotEmpty() && p.lowercase() != "cars" && p.lowercase() != "content") return p
         val fromAcd = acdPath?.replace('\\', '/')?.split('/')
@@ -315,7 +395,7 @@ object ModValidator {
             val parent = fromAcd[fromAcd.size - 2]
             if (parent.isNotEmpty() && parent.lowercase() != "cars" && parent.lowercase() != "content") return parent
         }
-        return zipName.removeSuffix(".zip").removeSuffix(".ZIP")
+        return archiveName.substringBeforeLast('.')
     }
 
     private fun findRootPrefix(paths: Set<String>): String {
@@ -348,12 +428,12 @@ object ModValidator {
     private fun isInterestingText(lower: String): Boolean =
         lower.endsWith(".ini") || lower.endsWith(".json")
 
-    private fun readCapped(zis: ZipInputStream, cap: Int): ByteArray? {
+    private fun readCapped(input: InputStream, cap: Int): ByteArray? {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
         var total = 0
         while (true) {
-            val n = zis.read(buf)
+            val n = input.read(buf)
             if (n <= 0) break
             total += n
             if (total > cap) return null
@@ -362,11 +442,11 @@ object ModValidator {
         return out.toByteArray()
     }
 
-    private fun skipCount(zis: ZipInputStream): Long {
+    private fun skipCount(input: InputStream): Long {
         val buf = ByteArray(8192)
         var total = 0L
         while (true) {
-            val n = zis.read(buf)
+            val n = input.read(buf)
             if (n <= 0) break
             total += n
         }
